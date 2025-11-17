@@ -1,40 +1,135 @@
-version: "3.9"
+#version: "3.9"
+#
+#services:
+#  minio:
+#    image: minio/minio:latest
+#    container_name: minio
+#    command: server /data --console-address ":9001"
+#    ports:
+#      - "9000:9000"
+#      - "9001:9001"
+#    environment:
+#      MINIO_ROOT_USER: minioadmin
+#      MINIO_ROOT_PASSWORD: minioadmin
+#    volumes:
+#      - ./minio_data:/data
+#    networks:
+#      - data-net
+#
+#  spark:
+#    build: ./spark_docker
+#    container_name: spark
+#    ports:
+#      - "22:22"
+#      - "8080:8080"
+#      - "7077:7077"
+#    volumes:
+#      - ./spark_app:/opt/spark-apps
+#    environment:
+#      - SPARK_LOCAL_IP=spark
+#      - AWS_ACCESS_KEY_ID=minioadmin
+#      - AWS_SECRET_ACCESS_KEY=minioadmin
+#      - SPARK_NO_DAEMONIZE=true
+#    depends_on:
+#      - minio
+#    networks:
+#      - data-net
+#
+#networks:
+#  data-net:
+#    driver: bridge
+
 
 services:
-  minio:
-    image: minio/minio:latest
-    container_name: minio
-    command: server /data --console-address ":9001"
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
-    volumes:
-      - ./minio_data:/data
+  spark-iceberg:
+    image: tabulario/spark-iceberg
+    container_name: spark-iceberg
+    build: spark/
     networks:
-      - data-net
-
-  spark:
-    build: ./spark_docker
-    container_name: spark
-    ports:
-      - "22:22"
-      - "8080:8080"
-      - "7077:7077"
+      iceberg_net:
+    depends_on:
+      - rest
+      - minio
     volumes:
-      - ./spark_app:/opt/spark-apps
+      - ./minio_data:/home/iceberg/lakehouse
+      - ./notebooks:/home/iceberg/notebooks/notebooks
+      - ./src:/home/iceberg/notebooks/notebooks/src
     environment:
-      - SPARK_LOCAL_IP=spark
       - AWS_ACCESS_KEY_ID=minioadmin
       - AWS_SECRET_ACCESS_KEY=minioadmin
-      - SPARK_NO_DAEMONIZE=true
+      - AWS_REGION=us-east-1
+#      - SPARK_JARS_PACKAGES=org.apache.hadoop:hadoop-aws:3.3.4,com.amazonaws:aws-java-sdk-bundle:1.12.262,org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.2
+#      - PYSPARK_SUBMIT_ARGS=--packages org.apache.hadoop:hadoop-aws:3.3.4,com.amazonaws:aws-java-sdk-bundle:1.12.262,org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.2 pyspark-shell
+    ports:
+      - 8888:8888
+      - 8080:8080
+      - 10000:10000
+      - 10001:10001
+  rest:
+    image: apache/iceberg-rest-fixture
+    container_name: iceberg-rest
+    networks:
+      iceberg_net:
+    ports:
+      - 8181:8181
+    environment:
+      - AWS_ACCESS_KEY_ID=minioadmin
+      - AWS_SECRET_ACCESS_KEY=minioadmin
+      - AWS_REGION=us-east-1
+      - CATALOG_WAREHOUSE=s3://lakehouse/
+      - CATALOG_IO__IMPL=org.apache.iceberg.aws.s3.S3FileIO
+      - CATALOG_S3_ENDPOINT=http://minio:9000
+  minio:
+    image: minio/minio
+    container_name: minio
+    environment:
+      - MINIO_ROOT_USER=minioadmin
+      - MINIO_ROOT_PASSWORD=minioadmin
+      - MINIO_DOMAIN=minio
+    volumes:
+        - ./minio_data:/data
+    networks:
+      iceberg_net:
+        aliases:
+          - warehouse.minio
+    ports:
+      - 9001:9001
+      - 9000:9000
+    command: ["server", "/data", "--console-address", ":9001"]
+  mc:
     depends_on:
       - minio
+    image: minio/mc
+    container_name: mc
     networks:
-      - data-net
-
+      iceberg_net:
+    environment:
+      - AWS_ACCESS_KEY_ID=minioadmin
+      - AWS_SECRET_ACCESS_KEY=minioadmin
+      - AWS_REGION=us-east-1
+    entrypoint: |
+          /bin/sh -c "
+          until (/usr/bin/mc alias set minio http://minio:9000 minioadmin minioadmin) do echo '...waiting...' && sleep 1; done;
+          echo '✅ MinIO disponível, verificando buckets...';
+    
+          if ! /usr/bin/mc ls minio/lakehouse >/dev/null 2>&1; then
+              echo '🪣 Criando bucket lakehouse (não existia)...';
+              /usr/bin/mc mb minio/lakehouse;
+              /usr/bin/mc policy set public minio/lakehouse;
+          else
+              echo '✅ Bucket lakehouse já existe, mantendo dados.';
+          fi;
+    
+          if ! /usr/bin/mc ls minio/intraday >/dev/null 2>&1; then
+              echo '🪣 Criando bucket intraday (não existia)...';
+              /usr/bin/mc mb minio/intraday;
+              /usr/bin/mc policy set public minio/intraday;
+          else
+              echo '✅ Bucket intraday já existe, mantendo dados.';
+          fi;
+    
+          echo '🚀 Buckets prontos, container em espera...';
+          tail -f /dev/null
+          "
 networks:
-  data-net:
-    driver: bridge
+  iceberg_net:

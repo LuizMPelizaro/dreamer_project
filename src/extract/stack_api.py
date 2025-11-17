@@ -3,8 +3,6 @@ import requests
 from src.utils.minio_utils import create_minio_client, create_minio_bucket, save_data
 
 
-
-
 def get_intraday_data(params: dict):
     base_url = "https://www.alphavantage.co/query"
     try:
